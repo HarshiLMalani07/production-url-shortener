@@ -2,6 +2,7 @@
 set -e
 
 ACTIVE_SLOT_FILE="/tmp/active_slot"
+ACTIVE_SLOT_INCLUDE="nginx/active_slot.conf"
 BLUE="blue"
 GREEN="green"
 
@@ -32,21 +33,21 @@ deploy() {
     echo "Current active slot: $active"
     echo "Deploying to inactive slot: $inactive"
 
-    # Pull latest image
-    docker pull url-shortener:latest
+    # Pull latest image from registry
+    docker compose pull app_$inactive
 
     # Stop the inactive slot if running
-    docker-compose stop app_$inactive || true
-    docker-compose rm -f app_$inactive || true
+    docker compose stop app_$inactive || true
+    docker compose rm -f app_$inactive || true
 
     # Start the new container on inactive slot
-    docker-compose up -d app_$inactive
+    docker compose up -d --no-deps app_$inactive
 
     # Wait for container to be healthy
     echo "Waiting for $inactive slot to be healthy..."
     local retries=0
     while [ $retries -lt 30 ]; do
-        if docker-compose exec -T app_$inactive curl -f http://localhost:8000/health > /dev/null 2>&1; then
+        if docker compose exec -T app_$inactive python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health').read()" > /dev/null 2>&1; then
             echo "$inactive slot is healthy"
             break
         fi
@@ -63,7 +64,12 @@ deploy() {
     # Switch traffic to inactive slot
     echo "Switching traffic to $inactive..."
     echo "$inactive" > "$ACTIVE_SLOT_FILE"
-    docker exec nginx nginx -s reload
+    if [ "$inactive" = "$BLUE" ]; then
+        echo 'set $active_upstream http://app_blue:8000;' > "$ACTIVE_SLOT_INCLUDE"
+    else
+        echo 'set $active_upstream http://app_green:8000;' > "$ACTIVE_SLOT_INCLUDE"
+    fi
+    docker compose exec -T nginx nginx -s reload
 
     echo "Deployment complete. Active slot: $(get_active_slot)"
 }
@@ -75,7 +81,12 @@ rollback() {
 
     echo "Rolling back from $current to $previous"
     echo "$previous" > "$ACTIVE_SLOT_FILE"
-    docker exec nginx nginx -s reload
+    if [ "$previous" = "$BLUE" ]; then
+        echo 'set $active_upstream http://app_blue:8000;' > "$ACTIVE_SLOT_INCLUDE"
+    else
+        echo 'set $active_upstream http://app_green:8000;' > "$ACTIVE_SLOT_INCLUDE"
+    fi
+    docker compose exec -T nginx nginx -s reload
 
     echo "Rollback complete. Active slot: $(get_active_slot)"
 }
@@ -88,7 +99,7 @@ status() {
     echo "Active Slot: $active"
     echo ""
     echo "Running Containers:"
-    docker-compose ps
+    docker compose ps
     echo ""
     echo "Last Deploy Time:"
     stat -c %y "$ACTIVE_SLOT_FILE" 2>/dev/null || echo "Never deployed"
@@ -99,7 +110,7 @@ status() {
 logs() {
     local active=$(get_active_slot)
     echo "Tailing logs from active slot ($active) and Nginx..."
-    docker-compose logs -f app_$active nginx
+    docker compose logs -f app_$active nginx
 }
 
 # Health check
@@ -107,7 +118,7 @@ health() {
     local active=$(get_active_slot)
     echo "Running health check on active slot ($active)..."
 
-    if docker-compose exec -T app_$active curl -f http://localhost:8000/health; then
+    if docker compose exec -T app_$active python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health').read()"; then
         echo "✓ Health check passed"
         return 0
     else

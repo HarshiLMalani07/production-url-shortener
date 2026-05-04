@@ -1,4 +1,4 @@
-.PHONY: help deploy rollback status logs health build up down clean
+.PHONY: help deploy rollback status logs health build up down clean test uv-sync
 
 help:
 	@echo "URL Shortener DevOps - Operations Commands"
@@ -18,17 +18,25 @@ help:
 
 build:
 	@echo "Building application image..."
-	docker-compose build app_blue
+	docker compose build app_blue
+
+uv-sync:
+	@echo "Syncing Python dependencies with uv..."
+	uv sync --frozen --all-extras
+
+test: uv-sync
+	@echo "Running tests with uv..."
+	uv run pytest app/test_main.py -v
 
 up:
 	@echo "Starting all services..."
-	docker-compose up -d
+	docker compose up -d
 	@sleep 3
 	$(MAKE) status
 
 down:
 	@echo "Stopping all services..."
-	docker-compose down
+	docker compose down
 
 deploy:
 	@bash scripts/deploy.sh deploy
@@ -47,6 +55,6 @@ health:
 
 clean:
 	@echo "Cleaning up containers and volumes..."
-	docker-compose down -v
+	docker compose down -v
 	rm -f /tmp/active_slot
 	@echo "Cleanup complete"
