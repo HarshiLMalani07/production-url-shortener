@@ -1,0 +1,10 @@
+# Terraform configuration file
+# Copy this to terraform/terraform.auto.tfvars and update values
+
+aws_region   = "us-east-1"
+aws_profile  = "Habeeb"
+instance_type = "t2.micro"
+environment  = "production"
+domain_name  = "urlshortener-app.com"
+ssh_key_name = "your-ssh-key-name"  # Must be pre-created in AWS
+app_port     = 8000
