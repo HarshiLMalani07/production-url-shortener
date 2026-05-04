@@ -8,8 +8,6 @@ services:
       POSTGRES_DB: ${DB_NAME:-shortener}
       POSTGRES_USER: ${DB_USER:-shortener_user}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-password}
-    ports:
-      - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -19,12 +17,11 @@ services:
       retries: 5
     networks:
       - backend
+    restart: unless-stopped
 
   redis:
     image: redis:7-alpine
     container_name: redis
-    ports:
-      - "6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -34,10 +31,11 @@ services:
       retries: 5
     networks:
       - backend
+    restart: unless-stopped
 
-  app:
+  app_blue:
     build: ./app
-    container_name: app
+    container_name: app_blue
     environment:
       DB_HOST: postgres
       DB_PORT: 5432
@@ -47,8 +45,6 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       DOMAIN: ${DOMAIN:-http://localhost}
-    ports:
-      - "8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -58,9 +54,84 @@ services:
       - backend
     restart: unless-stopped
 
+  app_green:
+    build: ./app
+    container_name: app_green
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-shortener}
+      DB_USER: ${DB_USER:-shortener_user}
+      DB_PASSWORD: ${DB_PASSWORD:-password}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      DOMAIN: ${DOMAIN:-http://localhost}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - backend
+    restart: unless-stopped
+
+  nginx:
+    build: ./nginx
+    container_name: nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/certs:/etc/letsencrypt:ro
+      - nginx_logs:/var/log/nginx
+      - /tmp/active_slot:/tmp/active_slot:ro
+    depends_on:
+      - app_blue
+      - app_green
+    networks:
+      - backend
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=7d'
+    networks:
+      - backend
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_INSTALL_PLUGINS: grafana-piechart-panel
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      - prometheus
+    networks:
+      - backend
+    restart: unless-stopped
+
 volumes:
   postgres_data:
   redis_data:
+  nginx_logs:
+  prometheus_data:
+  grafana_data:
 
 networks:
   backend:
