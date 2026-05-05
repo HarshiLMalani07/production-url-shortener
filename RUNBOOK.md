@@ -69,18 +69,21 @@ ssh ubuntu@<SERVER_IP>
 make logs
 
 # Check if database is healthy
-docker-compose exec app_blue nc -zv postgres 5432
-docker-compose exec app_blue nc -zv redis 6379
+docker compose exec app_blue nc -zv postgres 5432
+docker compose exec app_blue nc -zv redis 6379
 
 # Check Nginx error log
-docker-compose exec nginx tail -f /var/log/nginx/error.log
+docker compose exec nginx tail -f /var/log/nginx/error.log
+
+# Check Nginx 5xx rate from logs
+make nginx-rate
 
 # Check resource usage
 docker stats
 ```
 
 **Common Causes**:
-- Database connection timeout → Restart PostgreSQL: `docker-compose restart postgres`
+- Database connection timeout → Restart PostgreSQL: `docker compose restart postgres`
 - Memory high → Increase instance size in Terraform
 - Deployment in progress → Wait or rollback: `make rollback`
 - Code bug → Fix code and redeploy
@@ -121,14 +124,14 @@ make logs
 
 **Nginx Error Logs**:
 ```bash
-docker-compose logs nginx | grep error
+docker compose logs nginx | grep error
 ```
 
 **Specific Service**:
 ```bash
-docker-compose logs -f <service_name>
-docker-compose logs postgres
-docker-compose logs redis
+docker compose logs -f <service_name>
+docker compose logs postgres
+docker compose logs redis
 ```
 
 ---
@@ -137,10 +140,10 @@ docker-compose logs redis
 
 ```bash
 # Restart specific service
-docker-compose restart <service>
+docker compose restart <service>
 
 # Example: Database
-docker-compose restart postgres
+docker compose restart postgres
 
 # Restart all
 make down && make up
@@ -153,8 +156,8 @@ make down && make up
 
 ## 8. Monitoring Dashboard
 
-**Grafana**: http://<SERVER_IP>:3000 (internal only)  
-**Prometheus**: http://<SERVER_IP>:9090 (internal only)
+**Grafana**: http://localhost:3000 (via SSH tunnel)  
+**Prometheus**: http://localhost:9090 (via SSH tunnel)
 
 **Key Metrics to Watch**:
 - Request Rate (requests/sec)
@@ -175,6 +178,18 @@ docker run -it --rm \
   -v /etc/letsencrypt:/etc/letsencrypt \
   -p 80:80 -p 443:443 \
   certbot/certbot renew
+```
+
+---
+
+## 10. Database Backups
+
+```bash
+# Run a one-off backup
+make backup
+
+# Schedule daily (example: 2am)
+0 2 * * * cd /home/ubuntu/app && make backup >> /var/log/url-shortener-backup.log 2>&1
 ```
 
 ---
@@ -209,7 +224,7 @@ docker run -it --rm \
 
 1. **Tier 1**: Check `make status` and logs
 2. **Tier 2**: Run `make rollback`
-3. **Tier 3**: Restart service (`docker-compose restart postgres`)
+3. **Tier 3**: Restart service (`docker compose restart postgres`)
 4. **Tier 4**: Contact platform engineer (Terraform + AWS)
 
 ---

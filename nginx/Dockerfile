@@ -12,7 +12,7 @@ RUN mkdir -p /var/log/nginx && \
 RUN apk add --no-cache curl
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-    CMD curl -f https://localhost/health --insecure || exit 1
+    CMD curl -f http://localhost/health || exit 1
 
 EXPOSE 80 443
 

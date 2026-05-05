@@ -14,6 +14,8 @@ help:
 	@echo "  status      Show deployment status"
 	@echo "  logs        Tail application and Nginx logs"
 	@echo "  health      Run health check"
+	@echo "  nginx-rate  Show Nginx 5xx rate"
+	@echo "  backup      Run PostgreSQL backup"
 	@echo "  clean       Remove all containers and volumes"
 
 build:
@@ -52,6 +54,12 @@ logs:
 
 health:
 	@bash scripts/deploy.sh health
+
+nginx-rate:
+	@docker compose exec -T nginx /app/scripts/nginx-5xx-rate.sh /var/log/nginx/access.log
+
+backup:
+	@bash scripts/backup-postgres.sh
 
 clean:
 	@echo "Cleaning up containers and volumes..."

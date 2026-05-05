@@ -1,5 +1,7 @@
 # URL Shortener DevOps Assessment
 
+![CI/CD](https://github.com/your-org/url-shortener-devops/actions/workflows/ci-cd.yml/badge.svg)
+
 A production-grade URL shortening service with zero-downtime deployment, automated monitoring, and infrastructure-as-code.
 
 ## Architecture
@@ -51,17 +53,22 @@ Monitoring Stack:
 - GitHub personal access token (for image registry and CI/CD)
 - Domain name configured in Route53 or available for DNS setup
 - Local Docker and Docker Compose for development
+- Populate environment variables via `.env` (see `.env.example`)
 
 ## Quick Start
 
 ### Local Development
 
 ```bash
+# Create env file
+cp .env.example .env
+# Edit .env with your values
+
 # Build and start services
-docker-compose up -d
+docker compose up -d
 
 # View logs
-docker-compose logs -f app_blue
+docker compose logs -f app_blue
 
 # Shorten a URL
 curl -X POST http://localhost:8000/shorten \
@@ -78,11 +85,13 @@ curl -L http://localhost/<code>
    ```bash
    cd terraform
    cp terraform.tfvars.example terraform.auto.tfvars
-   # Edit terraform.auto.tfvars with your values
-   terraform init
+   # Edit terraform.auto.tfvars with your values (especially ssh_allowed_cidr)
+   AWS_PROFILE=habeeb terraform init
    terraform plan
    terraform apply
    ```
+
+   The backend state bucket is bootstrapped from `terraform/bootstrap` using the `habeeb` AWS profile before the root module is initialized.
 
 2. **Configure Secrets in GitHub**
    ```
@@ -121,14 +130,17 @@ make rollback    # Rollback to previous slot
 make status      # Show deployment status
 make logs        # Tail logs
 make health      # Run health check
+make nginx-rate  # Show Nginx 5xx rate
+make backup      # Run PostgreSQL backup
 make clean       # Clean up containers
 ```
 
 ## Monitoring
 
-- **Prometheus**: http://localhost:9090 (internal only)
-- **Grafana**: http://localhost:3000 (internal, default: admin/admin)
-- **Alerts**: Email to bossfreeman9@gmail.com (configured in Prometheus)
+- **Prometheus**: http://localhost:9090 (bound to 127.0.0.1)
+- **Grafana**: http://localhost:3000 (bound to 127.0.0.1; password via `GRAFANA_PASSWORD`)
+- **Alertmanager**: http://localhost:9093 (bound to 127.0.0.1)
+- **Alerts**: Alertmanager via SMTP (configure in `.env`)
 
 Key metrics tracked:
 - Request rate (requests/sec)
@@ -167,16 +179,16 @@ Why: Infrastructure as code, cloud-agnostic templates, state management, repeata
 
 1. **TLS Certificate**: Self-signed or Let's Encrypt with manual setup required initially
 2. **Scaling**: Single instance only; would need load balancer for HA
-3. **Database Backups**: Manual backup script provided; not automated
-4. **Nginx Logs**: Basic access logs; could integrate with Loki for centralized logging
+3. **Database Backups**: Script provided; schedule via cron for daily runs
+4. **Nginx Logs**: Parsed by `scripts/nginx-5xx-rate.sh`; cron scheduling still required
 5. **Secrets Management**: Using GitHub Secrets; would use AWS Secrets Manager in production
-6. **Alert Routing**: Email only; Slack webhook not configured in this assessment
+6. **Alert Routing**: Alertmanager requires SMTP credentials in `.env`
 7. **Metrics Retention**: 7 days; adjust `--storage.tsdb.retention.time` in Prometheus
 
 ## Testing
 
 ```bash
-cd app && pytest test_main.py -v
+uv run pytest app/test_main.py -v
 ```
 
 Tests cover:
@@ -187,7 +199,7 @@ Tests cover:
 
 ## Troubleshooting
 
-**App not accessible**: Check Nginx logs - `docker-compose logs nginx`
+**App not accessible**: Check Nginx logs - `docker compose logs nginx`
 **High error rate**: Check app logs - `make logs`
 **Deployment failed**: Run `make rollback` to switch back to previous version
 **Health check failing**: Verify PostgreSQL/Redis are healthy - `make status`
@@ -212,19 +224,24 @@ Tests cover:
 │   ├── networking.tf
 │   ├── compute.tf
 │   ├── firewall.tf
-│   ├── state-backend.tf
+│   ├── bootstrap/
 │   └── cloud-init.sh
 ├── prometheus/                    # Monitoring configuration
 │   ├── prometheus.yml
 │   └── alert_rules.yml
 ├── grafana/                       # Dashboard provisioning
 │   └── provisioning/
+├── alertmanager/                  # Alertmanager config
+│   └── alertmanager.yml
 ├── scripts/                       # Ops scripts
 │   ├── deploy.sh                 # Blue-green deployment
-│   └── alert-5xx.sh              # Email alert handler
+│   ├── alert-5xx.sh              # Email alert handler
+│   ├── nginx-5xx-rate.sh          # Nginx log parser
+│   └── backup-postgres.sh         # PostgreSQL backup script
 ├── .github/workflows/             # CI/CD pipeline
 │   └── ci-cd.yml
 ├── docker-compose.yml            # Local and prod orchestration
+├── .env.example                  # Environment variable template
 ├── Makefile                      # Ops commands
 └── README.md                     # This file
 ```
@@ -251,8 +268,8 @@ This removes all AWS resources created.
 ## CI/CD Pipeline
 
 GitHub Actions workflow:
-1. **Lint**: flake8 code quality checks
-2. **Test**: pytest with pytest-asyncio
+1. **Lint**: ruff code quality checks
+2. **Test**: pytest
 3. **Build**: Docker multi-stage build to ghcr.io
 4. **Scan**: Trivy vulnerability scan
 5. **Deploy**: SSH to server, pull image, deploy to inactive slot

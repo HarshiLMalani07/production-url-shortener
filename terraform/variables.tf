@@ -7,7 +7,7 @@ variable "aws_region" {
 variable "aws_profile" {
   description = "AWS profile to use"
   type        = string
-  default     = "Habeeb"
+  default     = "habeeb"
 }
 
 variable "instance_type" {
@@ -31,6 +31,12 @@ variable "domain_name" {
 variable "ssh_key_name" {
   description = "SSH key pair name for EC2 access"
   type        = string
+}
+
+variable "ssh_allowed_cidr" {
+  description = "CIDR blocks allowed to SSH"
+  type        = list(string)
+  default     = ["0.0.0.0/0"]
 }
 
 variable "app_port" {

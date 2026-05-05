@@ -30,5 +30,5 @@ output "instance_dns" {
 
 output "ssh_command" {
   description = "SSH command to connect to the instance"
-  value       = "ssh -i /path/to/key.pem ec2-user@${aws_instance.app.public_ip}"
+  value       = "ssh -i /path/to/key.pem ubuntu@${aws_instance.app.public_ip}"
 }

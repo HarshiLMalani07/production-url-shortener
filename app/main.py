@@ -21,7 +21,7 @@ DB_HOST = os.getenv("DB_HOST", "postgres")
 DB_PORT = int(os.getenv("DB_PORT", "5432"))
 DB_NAME = os.getenv("DB_NAME", "shortener")
 DB_USER = os.getenv("DB_USER", "shortener_user")
-DB_PASSWORD = os.getenv("DB_PASSWORD", "password")
+DB_PASSWORD = os.getenv("DB_PASSWORD")
 TESTING = os.getenv("TESTING", "0") == "1"
 
 REDIS_HOST = os.getenv("REDIS_HOST", "redis")
@@ -83,6 +83,8 @@ async def lifespan(app: FastAPI):
         return
 
     try:
+        if not DB_PASSWORD:
+            raise RuntimeError("DB_PASSWORD is required")
         db_conn = psycopg2.connect(
             host=DB_HOST,
             port=DB_PORT,
@@ -221,7 +223,7 @@ def _check_redis_health() -> bool:
         logger.error(f"Redis health check failed: {e}")
         return False
 
-@app.post("/shorten", response_model=ShortenResponse)
+@app.post("/shorten", response_model=ShortenResponse, status_code=201)
 async def shorten(request: ShortenRequest):
     """Shorten a long URL."""
     logger.info(f"POST /shorten received: {request.url}")
@@ -256,6 +258,45 @@ async def shorten(request: ShortenRequest):
     finally:
         _record_metrics("POST", "/shorten", status_code, time.time() - start)
 
+@app.get("/health", response_model=HealthResponse)
+async def health():
+    """Health check endpoint with dependency status."""
+    db_ok = _check_db_health()
+    redis_ok = _check_redis_health()
+    uptime = time.time() - start_time
+
+    db_health.set(1 if db_ok else 0)
+    redis_health.set(1 if redis_ok else 0)
+    app_uptime_seconds.set(uptime)
+
+    overall_status = "healthy" if (db_ok and redis_ok) else "degraded"
+    status_code = 200 if overall_status == "healthy" else 503
+
+    _record_metrics("GET", "/health", status_code, 0.0)
+
+    return JSONResponse(
+        status_code=status_code,
+        content=HealthResponse(
+            status=overall_status,
+            uptime_seconds=uptime,
+            database="healthy" if db_ok else "unhealthy",
+            cache="healthy" if redis_ok else "unhealthy",
+            timestamp=datetime.utcnow().isoformat() + "Z"
+        ).model_dump()
+    )
+
+@app.get("/metrics")
+async def metrics():
+    """Prometheus metrics endpoint."""
+    _record_metrics("GET", "/metrics", 200, 0.0)
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+@app.get("/")
+async def root():
+    """Root endpoint."""
+    return {"service": "URL Shortener", "status": "running"}
+
+
 @app.get("/{code}")
 async def redirect(code: str):
     """Redirect to the original URL."""
@@ -283,41 +324,3 @@ async def redirect(code: str):
         raise HTTPException(status_code=500, detail="Internal server error")
     finally:
         _record_metrics("GET", "/{code}", status_code, time.time() - start)
-
-@app.get("/health", response_model=HealthResponse)
-async def health():
-    """Health check endpoint with dependency status."""
-    db_ok = _check_db_health()
-    redis_ok = _check_redis_health()
-    uptime = time.time() - start_time
-
-    db_health.set(1 if db_ok else 0)
-    redis_health.set(1 if redis_ok else 0)
-    app_uptime_seconds.set(uptime)
-
-    overall_status = "healthy" if (db_ok and redis_ok) else "degraded"
-    status_code = 200 if overall_status == "healthy" else 503
-
-    _record_metrics("GET", "/health", status_code, 0.0)
-
-    return JSONResponse(
-        status_code=status_code,
-        content=HealthResponse(
-            status=overall_status,
-            uptime_seconds=uptime,
-            database="healthy" if db_ok else "unhealthy",
-            cache="healthy" if redis_ok else "unhealthy",
-            timestamp=datetime.utcnow().isoformat() + "Z"
-        ).dict()
-    )
-
-@app.get("/metrics")
-async def metrics():
-    """Prometheus metrics endpoint."""
-    _record_metrics("GET", "/metrics", 200, 0.0)
-    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
-
-@app.get("/")
-async def root():
-    """Root endpoint."""
-    return {"service": "URL Shortener", "status": "running"}

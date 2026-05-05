@@ -1,7 +1,10 @@
 import os
 
+import pytest
+from fastapi.testclient import TestClient
+
 os.environ["TESTING"] = "1"
-os.environ["DOMAIN"] = "https://example.com"
+os.environ["DOMAIN"] = "http://testserver"
 
 from app import main  # noqa: E402
 
@@ -82,67 +85,55 @@ def teardown_fake_dependencies():
     main.redis_client = None
 
 
+@pytest.fixture()
+def client():
+    """Test client with fake dependencies injected."""
+    setup_fake_dependencies()
+    with TestClient(main.app) as test_client:
+        yield test_client
+    teardown_fake_dependencies()
+
+
 class TestURLShortener:
-    """Tests for URL shortener logic without async/await complications."""
+    """Tests for URL shortener endpoints."""
 
-    def setup_method(self):
-        """Called before each test method."""
-        setup_fake_dependencies()
+    def test_shorten_and_redirect(self, client):
+        """Test POST /shorten and GET /{code} redirect flow."""
+        response = client.post(
+            "/shorten",
+            json={"url": "https://www.example.com/very/long/path"}
+        )
+        assert response.status_code == 201
+        payload = response.json()
+        assert "code" in payload
+        assert "short_url" in payload
+        assert payload["short_url"].endswith(payload["code"])
 
-    def teardown_method(self):
-        """Called after each test method."""
-        teardown_fake_dependencies()
+        redirect = client.get(f"/{payload['code']}", follow_redirects=False)
+        assert redirect.status_code in (301, 302)
+        assert redirect.headers["location"] == "https://www.example.com/very/long/path"
 
-    def test_code_generation(self):
-        """Test that code generation works."""
-        code1 = main._generate_code()
-        code2 = main._generate_code()
-        
-        assert code1 is not None
-        assert len(code1) > 0
-        assert code1 != code2  # Should generate unique codes
+    def test_redirect_not_found(self, client):
+        """Test GET /{code} returns 404 for missing code."""
+        response = client.get("/does-not-exist", follow_redirects=False)
+        assert response.status_code == 404
 
-    def test_shorten_stores_url(self):
-        """Test that shortened URLs are stored in database."""
-        # Access the DB via the sync cursor directly
-        with main.db_conn.cursor() as cur:
-            cur.execute("INSERT INTO urls (code, long_url) VALUES (%s, %s)", 
-                       ("test123", "https://www.example.com/test"))
-            main.db_conn.commit()
-        
-        # Verify it was stored
-        with main.db_conn.cursor() as cur:
-            cur.execute("SELECT 1 FROM urls WHERE code = %s", ("test123",))
-            result = cur.fetchone()
-        
-        assert result is not None
-        assert result == (1,)
+    def test_shorten_invalid_url(self, client):
+        """Test POST /shorten rejects invalid URL payloads."""
+        response = client.post("/shorten", json={"url": "not-a-url"})
+        assert response.status_code == 422
 
-    def test_cache_get_set(self):
-        """Test that cache set/get works."""
-        main._set_url_in_cache("code1", "https://example.com/test")
-        
-        cached = main._get_url_from_cache("code1")
-        assert cached == "https://example.com/test"
+    def test_health_endpoint(self, client):
+        """Test GET /health returns healthy response."""
+        response = client.get("/health")
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["status"] == "healthy"
+        assert payload["database"] == "healthy"
+        assert payload["cache"] == "healthy"
 
-    def test_cache_miss(self):
-        """Test that cache returns None for missing key."""
-        result = main._get_url_from_cache("nonexistent_key_xyz")
-        assert result is None
-
-    def test_get_url_from_db(self):
-        """Test database URL lookup logic."""
-        # Pre-populate the database
-        with main.db_conn.cursor() as cur:
-            cur.execute("INSERT INTO urls (code, long_url) VALUES (%s, %s)",
-                       ("abc123", "https://example.com/long/path"))
-            main.db_conn.commit()
-        
-        # Use the function to retrieve it
-        url = main._get_url_from_db("abc123")
-        assert url == "https://example.com/long/path"
-
-    def test_get_url_from_db_not_found(self):
-        """Test database lookup returns None for missing code."""
-        url = main._get_url_from_db("doesnotexist")
-        assert url is None
+    def test_metrics_endpoint(self, client):
+        """Test GET /metrics returns Prometheus metrics."""
+        response = client.get("/metrics")
+        assert response.status_code == 200
+        assert "http_requests_total" in response.text
