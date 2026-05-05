@@ -1,0 +1,39 @@
+groups:
+  - name: url_shortener
+    interval: 30s
+    rules:
+      # Alert for high 5xx error rate
+      - alert: HighErrorRate
+        expr: |
+          (
+            sum(rate(http_requests_total{status=~"5.."}[5m]))
+            /
+            sum(rate(http_requests_total[5m]))
+          ) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High 5xx error rate detected ({{ $value | humanizePercentage }})"
+          description: "5xx error rate exceeded 5% for 2 minutes on instance {{ $labels.instance }}"
+
+      # Alert for app down
+      - alert: AppDown
+        expr: up{job="app"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "App instance {{ $labels.instance }} is down"
+          description: "App has been down for more than 1 minute"
+
+      # Alert for high latency
+      - alert: HighLatency
+        expr: |
+          histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[5m])) by (le)) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High request latency detected"
+          description: "95th percentile latency is {{ $value }}s"
