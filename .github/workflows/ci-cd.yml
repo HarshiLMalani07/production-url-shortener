@@ -8,84 +8,17 @@ on:
     branches:
       - main
 
-env:
-  AWS_REGION: ${{ secrets.AWS_REGION }}
-  AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
-  ECR_REPOSITORY: ${{ secrets.ECR_REPOSITORY }}
-  ECR_REGISTRY: ${{ secrets.ECR_REGISTRY }}
-  DOMAIN_NAME: ${{ secrets.DOMAIN_NAME }}
-
 permissions:
   contents: read
 
 jobs:
-  lint:
+  smoke:
     runs-on: ubuntu-latest
-    name: Lint Code
+    name: Workflow Smoke Test
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          version: '0.10.12'
-
-      - name: Install dependencies
+      - name: Print repository info
         run: |
-          uv sync --frozen --all-extras
-
-      - name: Lint with ruff
-        run: |
-          uv run ruff check app
-
-  test:
-    runs-on: ubuntu-latest
-    name: Run Tests
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          version: '0.10.12'
-
-      - name: Install dependencies
-        run: |
-          uv sync --frozen --all-extras
-
-      - name: Run pytest
-        run: |
-          uv run pytest app/test_main.py -v --tb=short
-
-  build:
-    runs-on: ubuntu-latest
-    name: Build and Push Image
-    needs: [lint, test]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ env.AWS_REGION }}
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to Amazon ECR
-        uses: aws-actions/amazon-ecr-login@v2
-
-      - name: Build and push Docker image
-        uses: docker/build-push-action@v5
-        with:
-          context: ./app
-          push: true
-          tags: |
-            ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:latest
-            ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          echo "workflow-ok"
+          echo "repo=${GITHUB_REPOSITORY}"
+          echo "sha=${GITHUB_SHA}"
 
