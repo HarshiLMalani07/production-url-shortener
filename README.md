@@ -42,6 +42,7 @@ Monitoring Stack:
 - **Blue-Green Deployment**: Zero-downtime deployments with automatic rollback
 - **Infrastructure-as-Code**: Terraform for AWS, no manual console work
 - **CI/CD Pipeline**: GitHub Actions with tests → build → push → deploy
+- **Container Registry**: Amazon ECR for image storage and deploy pulls
 - **Security Hardening**: SSH key-only auth, firewall at cloud and OS level
 - **Observability**: Prometheus + Grafana with alerting
 - **Operations Automation**: Makefile for deploy, rollback, status, health
@@ -50,7 +51,7 @@ Monitoring Stack:
 
 - AWS Account with Free Tier or compute credits
 - Pre-created EC2 SSH key pair
-- GitHub personal access token (for image registry and CI/CD)
+- AWS access key pair for CI/CD and ECR access
 - Domain name configured in Route53 or available for DNS setup
 - Local Docker and Docker Compose for development
 - Populate environment variables via `.env` (see `.env.example`)
@@ -94,13 +95,36 @@ curl -L http://localhost/<code>
    The backend state bucket is bootstrapped from `terraform/bootstrap` using the `habeeb` AWS profile before the root module is initialized.
 
 2. **Configure Secrets in GitHub**
-   ```
-   Settings → Secrets and variables → Actions → New repository secret
-   - SSH_PRIVATE_KEY: Private key for EC2 SSH
-   - SERVER_IP: EC2 public IP
-   - SERVER_USER: ubuntu
-   - REGISTRY_TOKEN: GitHub token for image registry
-   - REGISTRY_USER: GitHub username
+   Set these repository secrets in GitHub Actions:
+   - `AWS_ACCESS_KEY_ID`: AWS access key with ECR, Route53, EC2, and SG permissions
+   - `AWS_SECRET_ACCESS_KEY`: matching AWS secret access key
+   - `AWS_REGION`: AWS region, usually `us-east-1`
+   - `AWS_ACCOUNT_ID`: your AWS account ID
+   - `ECR_REPOSITORY`: ECR repo name, for this project `url-shortener-app`
+   - `ECR_REGISTRY`: ECR registry URI, for this project `306208070040.dkr.ecr.us-east-1.amazonaws.com`
+   - `DOMAIN_NAME`: DNS name, for this project `urlshortener-app.com`
+   - `ROUTE53_ZONE_ID`: hosted zone ID, for this project `Z0883555JLY6HAFV3JOX`
+   - `SECURITY_GROUP_ID`: EC2 security group ID used for temporary SSH authorization during deploy
+   - `SSH_PRIVATE_KEY`: private key for EC2 SSH access
+   - `SERVER_IP`: EC2 public IP
+   - `SERVER_USER`: SSH user, usually `ubuntu`
+
+   You can set them with the helper script:
+
+   ```bash
+   export AWS_ACCESS_KEY_ID='<key-id>'
+   export AWS_SECRET_ACCESS_KEY='<secret>'
+   export AWS_REGION='us-east-1'
+   export AWS_ACCOUNT_ID='306208070040'
+   export ECR_REPOSITORY='url-shortener-app'
+   export ECR_REGISTRY='306208070040.dkr.ecr.us-east-1.amazonaws.com'
+   export DOMAIN_NAME='urlshortener-app.com'
+   export ROUTE53_ZONE_ID='Z0883555JLY6HAFV3JOX'
+   export SECURITY_GROUP_ID='<sg-id>'
+   export SERVER_IP='<ec2-ip>'
+   export SERVER_USER='ubuntu'
+   export SSH_PRIVATE_KEY='$(cat ~/.ssh/id_rsa)'
+   ./scripts/setup_github_secrets.sh owner/repo
    ```
 
 3. **Set Up Let's Encrypt on Server**
@@ -116,6 +140,29 @@ curl -L http://localhost/<code>
 
 4. **Deploy Application**
    Push code to main branch to trigger CI/CD pipeline.
+
+### CI/CD Checklist
+
+If GitHub Actions fails, check these in order:
+
+1. `uv sync --frozen --all-extras` succeeds locally.
+2. `uv run ruff check app` passes locally.
+3. `uv run pytest app/test_main.py -v` passes locally.
+4. `docker build -t <account>.dkr.ecr.<region>.amazonaws.com/url-shortener-app:local -f app/Dockerfile ./app` succeeds locally.
+5. The GitHub repo has these secrets set: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `AWS_ACCOUNT_ID`, `ECR_REPOSITORY`, `ECR_REGISTRY`, `DOMAIN_NAME`, `ROUTE53_ZONE_ID`, `SECURITY_GROUP_ID`, `SSH_PRIVATE_KEY`, `SERVER_IP`, `SERVER_USER`.
+6. Repository Actions permissions allow security event uploads.
+7. The workflow temporarily authorizes the GitHub runner IP in the EC2 security group before SSH deploy.
+
+### GitHub Actions Workflow
+
+The workflow in `.github/workflows/ci-cd.yml` runs four stages:
+
+1. Lint with `ruff`.
+2. Test with `pytest`.
+3. Build and push the app image to Amazon ECR.
+4. Temporarily authorize the GitHub runner IP in the EC2 security group, SSH deploy, and run `make deploy` and `make health`.
+
+If you want a dry run before deployment, run the local checks above and then push a small commit to `main`.
 
 ## Operations
 
@@ -270,7 +317,7 @@ This removes all AWS resources created.
 GitHub Actions workflow:
 1. **Lint**: ruff code quality checks
 2. **Test**: pytest
-3. **Build**: Docker multi-stage build to ghcr.io
+3. **Build**: Docker multi-stage build to Amazon ECR
 4. **Scan**: Trivy vulnerability scan
 5. **Deploy**: SSH to server, pull image, deploy to inactive slot
 
@@ -287,3 +334,4 @@ For assessment-specific questions, refer to:
 - Docker: https://docs.docker.com/
 - Prometheus: https://prometheus.io/docs/
 - Nginx: https://nginx.org/en/docs/
+
