@@ -9,8 +9,15 @@ on:
       - main
 
 env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}/app
+  AWS_REGION: ${{ secrets.AWS_REGION }}
+  AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+  ECR_REPOSITORY: ${{ secrets.ECR_REPOSITORY }}
+  ECR_REGISTRY: ${{ secrets.ECR_REGISTRY }}
+  DOMAIN_NAME: ${{ secrets.DOMAIN_NAME }}
+permissions:
+  contents: read
+  packages: write
+  security-events: write
 
 jobs:
   lint:
@@ -56,27 +63,31 @@ jobs:
     name: Build and Push Image
     needs: [lint, test]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    permissions:
-      contents: read
-      packages: write
     steps:
       - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Log in to Container Registry
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Log in to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Validate ECR image reference
+        run: |
+          echo "${ECR_REGISTRY}/${ECR_REPOSITORY}"
 
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}
           tags: |
             type=ref,event=branch
             type=sha,prefix={{branch}}-
@@ -99,20 +110,26 @@ jobs:
     name: Scan Image with Trivy
     needs: [build]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    permissions:
+      contents: read
+      security-events: write
     steps:
       - uses: actions/checkout@v4
 
-      - name: Log in to Container Registry
-        uses: docker/login-action@v3
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
         with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
 
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@master
         with:
-          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          image-ref: ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:latest
           format: 'sarif'
           output: 'trivy-results.sarif'
 
@@ -125,9 +142,26 @@ jobs:
     runs-on: ubuntu-latest
     name: Deploy to Production
     needs: [scan]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && secrets.SERVER_IP != '0.0.0.0'
     steps:
       - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Authorize runner IP for SSH
+        run: |
+          RUNNER_IP="$(curl -s https://checkip.amazonaws.com)"
+          echo "RUNNER_IP=${RUNNER_IP}" >> "$GITHUB_ENV"
+          aws ec2 authorize-security-group-ingress \
+            --group-id "${{ secrets.SECURITY_GROUP_ID }}" \
+            --protocol tcp \
+            --port 22 \
+            --cidr "${RUNNER_IP}/32" || true
 
       - name: Configure SSH
         run: |
@@ -140,17 +174,27 @@ jobs:
         env:
           SERVER_IP: ${{ secrets.SERVER_IP }}
           SERVER_USER: ${{ secrets.SERVER_USER }}
-          REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
-          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          APP_IMAGE: ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:latest
+          ECR_REGISTRY: ${{ env.ECR_REGISTRY }}
         run: |
-          ssh -i ~/.ssh/id_rsa "$SERVER_USER@$SERVER_IP" << EOF
-            set -e
-            echo "Logging in to registry..."
-            echo "$REGISTRY_TOKEN" | docker login -u "$REGISTRY_USER" --password-stdin ${{ env.REGISTRY }}
-
-            echo "Running deployment..."
-            make deploy
-
-            echo "Verifying deployment..."
-            make health
+          ECR_PASSWORD="$(aws ecr get-login-password --region "$AWS_REGION")"
+          ssh -i ~/.ssh/id_rsa "$SERVER_USER@$SERVER_IP" 'bash -s' <<EOF
+          set -euo pipefail
+          export APP_IMAGE="$APP_IMAGE"
+          printf '%s' "$ECR_PASSWORD" | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+          echo "Running deployment..."
+          make deploy
+          echo "Verifying deployment..."
+          make health
           EOF
+
+      - name: Revoke runner IP for SSH
+        if: always()
+        run: |
+          if [[ -n "${RUNNER_IP:-}" ]]; then
+            aws ec2 revoke-security-group-ingress \
+              --group-id "${{ secrets.SECURITY_GROUP_ID }}" \
+              --protocol tcp \
+              --port 22 \
+              --cidr "${RUNNER_IP}/32" || true
+          fi
