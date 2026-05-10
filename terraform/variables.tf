@@ -22,12 +22,6 @@ variable "environment" {
   default     = "production"
 }
 
-variable "domain_name" {
-  description = "Domain name for the application"
-  type        = string
-  default     = "urlshortener-app.com"
-}
-
 variable "ssh_key_name" {
   description = "SSH key pair name for EC2 access"
   type        = string

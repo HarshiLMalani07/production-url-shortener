@@ -1,8 +1,8 @@
 # URL Shortener DevOps Assessment
 
-![CI/CD](https://github.com/your-org/url-shortener-devops/actions/workflows/ci-cd.yml/badge.svg)
-
 A production-grade URL shortening service with zero-downtime deployment, automated monitoring, and infrastructure-as-code.
+
+Live URL: https://54.83.154.160
 
 ## Architecture
 
@@ -52,9 +52,10 @@ Monitoring Stack:
 - AWS Account with Free Tier or compute credits
 - Pre-created EC2 SSH key pair
 - AWS access key pair for CI/CD and ECR access
-- Domain name configured in Route53 or available for DNS setup
+- Optional custom domain if you want branded short URLs; the base assessment works with the live IP
 - Local Docker and Docker Compose for development
 - Populate environment variables via `.env` (see `.env.example`)
+- Optional custom domain if you want branded short URLs; the base assessment works with the live IP
 
 ## Quick Start
 
@@ -96,50 +97,34 @@ curl -L http://localhost/<code>
 
 2. **Configure Secrets in GitHub**
    Set these repository secrets in GitHub Actions:
-   - `AWS_ACCESS_KEY_ID`: AWS access key with ECR, Route53, EC2, and SG permissions
+   - `AWS_ACCESS_KEY_ID`: AWS access key with ECR, EC2, and SG permissions
    - `AWS_SECRET_ACCESS_KEY`: matching AWS secret access key
    - `AWS_REGION`: AWS region, usually `us-east-1`
    - `AWS_ACCOUNT_ID`: your AWS account ID
    - `ECR_REPOSITORY`: ECR repo name, for this project `url-shortener-app`
-   - `ECR_REGISTRY`: ECR registry URI, for this project `306208070040.dkr.ecr.us-east-1.amazonaws.com`
-   - `DOMAIN_NAME`: DNS name, for this project `urlshortener-app.com`
-   - `ROUTE53_ZONE_ID`: hosted zone ID, for this project `Z0883555JLY6HAFV3JOX`
+   - `ECR_REGISTRY`: ECR registry URI, for example `<account-id>.dkr.ecr.<region>.amazonaws.com`
    - `SECURITY_GROUP_ID`: EC2 security group ID used for temporary SSH authorization during deploy
    - `SSH_PRIVATE_KEY`: private key for EC2 SSH access
    - `SERVER_IP`: EC2 public IP
    - `SERVER_USER`: SSH user, usually `ubuntu`
 
-   You can set them with the helper script:
+   Set them directly in GitHub repository secrets or with the `gh` CLI.
+   Keep the values out of the repo and out of shell history.
 
-   ```bash
-   export AWS_ACCESS_KEY_ID='<key-id>'
-   export AWS_SECRET_ACCESS_KEY='<secret>'
-   export AWS_REGION='us-east-1'
-   export AWS_ACCOUNT_ID='306208070040'
-   export ECR_REPOSITORY='url-shortener-app'
-   export ECR_REGISTRY='306208070040.dkr.ecr.us-east-1.amazonaws.com'
-   export DOMAIN_NAME='urlshortener-app.com'
-   export ROUTE53_ZONE_ID='Z0883555JLY6HAFV3JOX'
-   export SECURITY_GROUP_ID='<sg-id>'
-   export SERVER_IP='<ec2-ip>'
-   export SERVER_USER='ubuntu'
-   export SSH_PRIVATE_KEY='$(cat ~/.ssh/id_rsa)'
-   ./scripts/setup_github_secrets.sh owner/repo
-   ```
-
-3. **Set Up Let's Encrypt on Server**
+3. **Set Up TLS on Server**
    ```bash
    ssh -i /path/to/key.pem ubuntu@<server-ip>
-   docker run -it --rm \
-     -v /etc/letsencrypt:/etc/letsencrypt \
-     -p 80:80 -p 443:443 \
-     certbot/certbot certonly \
-       --standalone \
-       -d urlshortener-app.com
+   # If the public domain is not delegated yet, generate a self-signed cert.
+   mkdir -p nginx/certs/live/urlshortener-app.com
+   openssl req -x509 -nodes -newkey rsa:2048 -days 365 \
+      -keyout nginx/certs/live/urlshortener-app.com/privkey.pem \
+      -out nginx/certs/live/urlshortener-app.com/fullchain.pem \
+      -subj "/CN=urlshortener-app.com" \
+      -addext "subjectAltName=DNS:urlshortener-app.com,DNS:www.urlshortener-app.com"
    ```
 
 4. **Deploy Application**
-   Push code to main branch to trigger CI/CD pipeline.
+   Push code to the default branch to trigger CI/CD pipeline, or use `make deploy` on the server for a manual blue/green swap.
 
 ### CI/CD Checklist
 
@@ -149,7 +134,7 @@ If GitHub Actions fails, check these in order:
 2. `uv run ruff check app` passes locally.
 3. `uv run pytest app/test_main.py -v` passes locally.
 4. `docker build -t <account>.dkr.ecr.<region>.amazonaws.com/url-shortener-app:local -f app/Dockerfile ./app` succeeds locally.
-5. The GitHub repo has these secrets set: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `AWS_ACCOUNT_ID`, `ECR_REPOSITORY`, `ECR_REGISTRY`, `DOMAIN_NAME`, `ROUTE53_ZONE_ID`, `SECURITY_GROUP_ID`, `SSH_PRIVATE_KEY`, `SERVER_IP`, `SERVER_USER`.
+5. The GitHub repo has these secrets set: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `AWS_ACCOUNT_ID`, `ECR_REPOSITORY`, `ECR_REGISTRY`, `SECURITY_GROUP_ID`, `SSH_PRIVATE_KEY`, `SERVER_IP`, `SERVER_USER`.
 6. Repository Actions permissions allow security event uploads.
 7. The workflow temporarily authorizes the GitHub runner IP in the EC2 security group before SSH deploy.
 
@@ -160,7 +145,8 @@ The workflow in `.github/workflows/ci-cd.yml` runs four stages:
 1. Lint with `ruff`.
 2. Test with `pytest`.
 3. Build and push the app image to Amazon ECR.
-4. Temporarily authorize the GitHub runner IP in the EC2 security group, SSH deploy, and run `make deploy` and `make health`.
+4. Scan the pushed image with Trivy.
+5. Temporarily authorize the GitHub runner IP in the EC2 security group, SSH deploy, and run `make deploy` and `make health`.
 
 If you want a dry run before deployment, run the local checks above and then push a small commit to `main`.
 
@@ -178,7 +164,6 @@ make status      # Show deployment status
 make logs        # Tail logs
 make health      # Run health check
 make nginx-rate  # Show Nginx 5xx rate
-make backup      # Run PostgreSQL backup
 make clean       # Clean up containers
 ```
 
@@ -226,7 +211,6 @@ Why: Infrastructure as code, cloud-agnostic templates, state management, repeata
 
 1. **TLS Certificate**: Self-signed or Let's Encrypt with manual setup required initially
 2. **Scaling**: Single instance only; would need load balancer for HA
-3. **Database Backups**: Script provided; schedule via cron for daily runs
 4. **Nginx Logs**: Parsed by `scripts/nginx-5xx-rate.sh`; cron scheduling still required
 5. **Secrets Management**: Using GitHub Secrets; would use AWS Secrets Manager in production
 6. **Alert Routing**: Alertmanager requires SMTP credentials in `.env`
@@ -282,9 +266,7 @@ Tests cover:
 │   └── alertmanager.yml
 ├── scripts/                       # Ops scripts
 │   ├── deploy.sh                 # Blue-green deployment
-│   ├── alert-5xx.sh              # Email alert handler
 │   ├── nginx-5xx-rate.sh          # Nginx log parser
-│   └── backup-postgres.sh         # PostgreSQL backup script
 ├── .github/workflows/             # CI/CD pipeline
 │   └── ci-cd.yml
 ├── docker-compose.yml            # Local and prod orchestration

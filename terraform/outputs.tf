@@ -33,12 +33,3 @@ output "ssh_command" {
   value       = "ssh -i /path/to/key.pem ubuntu@${aws_instance.app.public_ip}"
 }
 
-output "route53_zone_id" {
-  description = "Route53 hosted zone ID for the application domain"
-  value       = data.aws_route53_zone.app.zone_id
-}
-
-output "application_fqdn" {
-  description = "Application DNS name"
-  value       = aws_route53_record.app.fqdn
-}

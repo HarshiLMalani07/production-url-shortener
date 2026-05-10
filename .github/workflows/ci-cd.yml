@@ -5,18 +5,198 @@ on:
     branches:
       - main
       - master
+  pull_request:
+    branches:
+      - main
+      - master
   workflow_dispatch:
+
+env:
+  AWS_REGION: ${{ secrets.AWS_REGION }}
+  AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+  ECR_REPOSITORY: ${{ secrets.ECR_REPOSITORY }}
+  ECR_REGISTRY: ${{ secrets.ECR_REGISTRY }}
 
 permissions:
   contents: read
+  security-events: write
 
 jobs:
-  smoke:
+  lint:
     runs-on: ubuntu-latest
-    name: Workflow Smoke Test
+    name: Lint Code
     steps:
-      - name: Print repository info
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: '0.10.12'
+
+      - name: Install dependencies
         run: |
-          echo "workflow-ok"
-          echo "repo=${GITHUB_REPOSITORY}"
-          echo "sha=${GITHUB_SHA}"
+          uv sync --frozen --all-extras
+
+      - name: Lint with ruff
+        run: |
+          uv run ruff check app
+
+  test:
+    runs-on: ubuntu-latest
+    name: Run Tests
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: '0.10.12'
+
+      - name: Install dependencies
+        run: |
+          uv sync --frozen --all-extras
+
+      - name: Run pytest
+        run: |
+          uv run pytest app/test_main.py -v --tb=short
+
+  build:
+    runs-on: ubuntu-latest
+    name: Build and Push Image
+    needs: [lint, test]
+    if: github.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./app
+          push: true
+          tags: |
+            ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:latest
+            ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  scan:
+    runs-on: ubuntu-latest
+    name: Scan Image with Trivy
+    needs: [build]
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:latest
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+
+      - name: Upload Trivy results to GitHub Security
+        uses: github/codeql-action/upload-sarif@v2
+        with:
+          sarif_file: 'trivy-results.sarif'
+
+  deploy:
+    runs-on: ubuntu-latest
+    name: Deploy to Production
+    needs: [scan]
+    if: github.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check if deployment is configured
+        id: check_deploy
+        env:
+          SERVER_IP: ${{ secrets.SERVER_IP }}
+        run: |
+          if [[ "$SERVER_IP" == "0.0.0.0" ]] || [[ "$SERVER_IP" == "placeholder-ip" ]] || [[ -z "$SERVER_IP" ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Deployment skipped: SERVER_IP not configured"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure AWS credentials
+        if: steps.check_deploy.outputs.skip != 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Authorize runner IP for SSH
+        if: steps.check_deploy.outputs.skip != 'true'
+        run: |
+          RUNNER_IP="$(curl -s https://checkip.amazonaws.com)"
+          echo "RUNNER_IP=${RUNNER_IP}" >> "$GITHUB_ENV"
+          aws ec2 authorize-security-group-ingress \
+            --group-id "${{ secrets.SECURITY_GROUP_ID }}" \
+            --protocol tcp \
+            --port 22 \
+            --cidr "${RUNNER_IP}/32" || true
+
+      - name: Configure SSH
+        if: steps.check_deploy.outputs.skip != 'true'
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan -H ${{ secrets.SERVER_IP }} >> ~/.ssh/known_hosts
+
+      - name: Deploy application
+        if: steps.check_deploy.outputs.skip != 'true'
+        env:
+          SERVER_IP: ${{ secrets.SERVER_IP }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          APP_IMAGE: ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:latest
+          ECR_REGISTRY: ${{ env.ECR_REGISTRY }}
+        run: |
+          ECR_PASSWORD="$(aws ecr get-login-password --region "$AWS_REGION")"
+          ssh -i ~/.ssh/id_rsa "$SERVER_USER@$SERVER_IP" 'bash -s' <<EOF
+          set -euo pipefail
+          export APP_IMAGE="$APP_IMAGE"
+          printf '%s' "$ECR_PASSWORD" | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+          echo "Running deployment..."
+          make deploy
+          echo "Verifying deployment..."
+          make health
+          EOF
+
+      - name: Revoke runner IP for SSH
+        if: steps.check_deploy.outputs.skip != 'true' && always()
+        run: |
+          if [[ -n "${RUNNER_IP:-}" ]]; then
+            aws ec2 revoke-security-group-ingress \
+              --group-id "${{ secrets.SECURITY_GROUP_ID }}" \
+              --protocol tcp \
+              --port 22 \
+              --cidr "${RUNNER_IP}/32" || true
