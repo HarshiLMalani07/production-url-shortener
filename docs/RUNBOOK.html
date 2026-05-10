@@ -1,0 +1,154 @@
+# URL Shortener Operations Runbook
+# URL Shortener Operations Runbook
+
+
+## 1. Check System Health
+## 1. Check System Health
+
+
+```bash
+```bash
+ssh ubuntu@<SERVER_IP>
+ssh ubuntu@<SERVER_IP>
+make status
+make status
+make health
+make health
+```
+```
+
+
+Expected: all containers healthy, active slot visible, health check passes.
+Expected: all containers healthy, active slot visible, health check passes.
+
+
+## 2. Deploy New Version
+## 2. Deploy New Version
+
+
+```bash
+```bash
+# Preferred: push to main and let GitHub Actions deploy
+# Preferred: push to main and let GitHub Actions deploy
+git push origin main
+git push origin main
+
+
+# Manual fallback
+# Manual fallback
+ssh ubuntu@<SERVER_IP>
+ssh ubuntu@<SERVER_IP>
+make deploy
+make deploy
+```
+```
+
+
+Deployment is blue/green. The inactive slot is updated first, health-checked, then Nginx is reloaded to switch traffic.
+Deployment is blue/green. The inactive slot is updated first, health-checked, then Nginx is reloaded to switch traffic.
+
+
+## 3. Roll Back
+## 3. Roll Back
+
+
+```bash
+```bash
+ssh ubuntu@<SERVER_IP>
+ssh ubuntu@<SERVER_IP>
+make rollback
+make rollback
+```
+```
+
+
+Use this if the new release passes deploy checks but users still report issues.
+Use this if the new release passes deploy checks but users still report issues.
+
+
+## 4. Investigate 5xx Errors
+## 4. Investigate 5xx Errors
+
+
+Alert condition: 5xx rate above 5% for 2 minutes.
+Alert condition: 5xx rate above 5% for 2 minutes.
+
+
+```bash
+```bash
+ssh ubuntu@<SERVER_IP>
+ssh ubuntu@<SERVER_IP>
+make logs
+make logs
+make nginx-rate
+make nginx-rate
+docker compose logs postgres
+docker compose logs postgres
+docker compose logs redis
+docker compose logs redis
+```
+```
+
+
+If the issue persists, roll back first, then inspect logs and the last deploy.
+If the issue persists, roll back first, then inspect logs and the last deploy.
+
+
+## 5. Access Monitoring
+## 5. Access Monitoring
+
+
+Prometheus, Grafana, and Alertmanager are bound to localhost on the VM.
+Prometheus, Grafana, and Alertmanager are bound to localhost on the VM.
+
+
+```bash
+```bash
+ssh -L 9090:localhost:9090 ubuntu@<SERVER_IP>
+ssh -L 9090:localhost:9090 ubuntu@<SERVER_IP>
+ssh -L 3000:localhost:3000 ubuntu@<SERVER_IP>
+ssh -L 3000:localhost:3000 ubuntu@<SERVER_IP>
+ssh -L 9093:localhost:9093 ubuntu@<SERVER_IP>
+ssh -L 9093:localhost:9093 ubuntu@<SERVER_IP>
+```
+```
+
+
+- Prometheus: http://localhost:9090
+- Prometheus: http://localhost:9090
+- Grafana: http://localhost:3000
+- Grafana: http://localhost:3000
+- Alertmanager: http://localhost:9093
+- Alertmanager: http://localhost:9093
+
+
+## 6. SSL Notes
+## 6. SSL Notes
+
+
+The deployment currently uses a self-signed certificate because public DNS delegation is still pending. Once DNS is delegated, it will be replaced with a Let’s Encrypt certificate and keep the same Nginx layout.
+The deployment currently uses a self-signed certificate because public DNS delegation is still pending. Once DNS is delegated, it will be replaced with a Let’s Encrypt certificate and keep the same Nginx layout.
+
+
+## Common Commands
+## Common Commands
+
+
+| Command | Effect |
+| Command | Effect |
+|---------|--------|
+|---------|--------|
+| `make deploy` | Deploy to inactive slot, then switch traffic |
+| `make deploy` | Deploy to inactive slot, then switch traffic |
+| `make rollback` | Switch back to the previous slot |
+| `make rollback` | Switch back to the previous slot |
+| `make status` | Show the active slot and running containers |
+| `make status` | Show the active slot and running containers |
+| `make logs` | Tail application and Nginx logs |
+| `make logs` | Tail application and Nginx logs |
+| `make health` | Run the live health check |
+| `make health` | Run the live health check |
+| `make nginx-rate` | Report the Nginx 5xx rate |
+| `make nginx-rate` | Report the Nginx 5xx rate |
+
+
