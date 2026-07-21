@@ -1,4 +1,4 @@
-# URL Shortener DevOps Assessment
+# URL Shortener
 
 A production-grade URL shortening service with zero-downtime deployment, automated monitoring, and infrastructure-as-code.
 
